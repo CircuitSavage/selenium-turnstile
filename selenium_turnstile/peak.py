@@ -86,7 +86,7 @@ class PeakClient:
             headers={
                 "Content-Type": "application/json",
                 "X-API-Key": self.api_key,
-                "User-Agent": "selenium-turnstile/0.2.0 (+https://github.com/CircuitSavage/selenium-turnstile)",
+                "User-Agent": "selenium-turnstile/0.2.1 (+https://github.com/CircuitSavage/selenium-turnstile)",
             },
         )
         try:
