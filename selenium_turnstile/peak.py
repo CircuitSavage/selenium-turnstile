@@ -14,8 +14,11 @@ from typing import Optional
 
 DEFAULT_API_URL = "https://api.peak.fo/solve"
 
-# task_type sent to Peak for the Turnstile widget challenge.
+# task_type sent to Peak for a Turnstile solve through the caller's proxy.
 TASK_TURNSTILE = "turnstiletask"
+# task_type for a Turnstile solve with no proxy. Peak's API refuses
+# "turnstiletask" when the proxy field is absent, so this is the no-proxy task.
+TASK_TURNSTILE_PROXYLESS = "turnstiletaskproxyless"
 # Peak also supports the 5s interstitial via this task_type.
 TASK_CLOUDFLARE_5S = "cloudflare5stask"
 
@@ -28,14 +31,20 @@ def build_solve_payload(
     sitekey: str,
     url: str,
     proxy: Optional[str] = None,
-    task_type: str = TASK_TURNSTILE,
+    task_type: Optional[str] = None,
     app_id: Optional[str] = None,
 ) -> dict:
     """Build the JSON body for POST https://api.peak.fo/solve.
 
-    ``proxy`` is omitted entirely when not provided, per the Peak contract.
+    With ``task_type`` left as ``None`` the task follows the proxy: the
+    proxied Turnstile task when ``proxy`` is set, the proxyless one when it
+    is not. Asking for the proxied task without a proxy also falls back to
+    the proxyless one, because Peak answers that combination with HTTP 400.
+    ``proxy`` is omitted entirely when not provided.
     ``app_id`` is sent as ``appId`` when set, earning you a share of the solve.
     """
+    if task_type is None or (task_type == TASK_TURNSTILE and not proxy):
+        task_type = TASK_TURNSTILE if proxy else TASK_TURNSTILE_PROXYLESS
     payload = {
         "task_type": task_type,
         "sitekey": sitekey,
@@ -86,7 +95,7 @@ class PeakClient:
             headers={
                 "Content-Type": "application/json",
                 "X-API-Key": self.api_key,
-                "User-Agent": "selenium-turnstile/0.2.1 (+https://github.com/CircuitSavage/selenium-turnstile)",
+                "User-Agent": "selenium-turnstile/0.2.2 (+https://github.com/CircuitSavage/selenium-turnstile)",
             },
         )
         try:
@@ -106,7 +115,7 @@ class PeakClient:
         sitekey: str,
         url: str,
         proxy: Optional[str] = None,
-        task_type: str = TASK_TURNSTILE,
+        task_type: Optional[str] = None,
         app_id: Optional[str] = None,
     ) -> str:
         """Solve a Turnstile challenge and return the token string.

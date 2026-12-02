@@ -49,7 +49,7 @@ Works unchanged with a plain Selenium driver, a SeleniumBase `Driver`, or an und
 ## How it works
 
 1. **Read the sitekey.** `find_element` looks for the `data-sitekey` attribute on the `.cf-turnstile` widget; if the sitekey is only set through a JS `render()` call, an `execute_script` DOM scan finds it.
-2. **Solve via Peak.** `POST https://api.peak.fo/solve` with `task_type: "turnstiletask"`, the sitekey, and `url=driver.current_url`. Pass `proxy=` to mint the token from your browser's egress IP.
+2. **Solve via Peak.** `POST https://api.peak.fo/solve` with the sitekey and `url=driver.current_url`. With `proxy=` the helper sends `task_type: "turnstiletask"` and Peak mints the token from your browser's egress IP. With no proxy it sends `task_type: "turnstiletaskproxyless"` and Peak solves from its own IPs. Both cost the same.
 3. **Inject the token.** `execute_script` sets every `cf-turnstile-response` field, fires `input`/`change` events, and calls the widget's `data-callback` success handler so the form or navigation continues.
 
 ## API
@@ -61,13 +61,13 @@ solve_turnstile(
     proxy=None,           # optional http://user:pass@ip:port, forwarded to Peak
     sitekey=None,         # override auto-detection (e.g. widget in a frame)
     url=None,             # defaults to driver.current_url
-    task_type="turnstiletask",
+    task_type=None,       # picked for you: proxied task with proxy=, proxyless without
     timeout=180.0,
     app_id=None,          # optional; earns you a share of each solve
 ) -> str                  # the injected token
 ```
 
-Helpers `read_sitekey(driver)` and `inject_token(driver, token)` are exposed for finer control. Peak also supports `task_type="cloudflare5stask"` for the 5s interstitial challenge.
+Helpers `read_sitekey(driver)` and `inject_token(driver, token)` are exposed for finer control.
 
 The API key is read from the `PEAK_API_KEY` environment variable by default; you can also pass `api_key=`. Never hardcode a real key.
 
@@ -85,6 +85,7 @@ Create an app id at [peak.fo/dashboard/developer](https://peak.fo/dashboard/deve
 
 Every failure raises `PeakError`. The message tells you which step broke.
 
+- **`PeakError: Missing required fields: sitekey, url, proxy`.** You are on 0.2.1 or older and called `solve_turnstile` with no `proxy=`. Those versions sent the proxied task every time, and Peak's API refuses that task when the proxy is absent. Run `pip install -U selenium-turnstile`: 0.2.2 sends the proxyless task when you pass no proxy.
 - **`PeakError: No Turnstile sitekey found on the page.`** `read_sitekey` looks once and does not wait. If the widget renders after load, wait for it first: `WebDriverWait(driver, 15).until(lambda d: d.find_elements("css selector", "[data-sitekey]"))`. A widget built by `turnstile.render()` inside a script bundle may leave no `data-sitekey` in the DOM. Copy the key from the network tab and pass `sitekey=`. [How to find a Cloudflare Turnstile sitekey](https://blog.peak.fo/how-to-find-a-cloudflare-turnstile-sitekey/) shows where sites hide it.
 - **`PeakError: No Peak API key.`** Neither `api_key=` nor `PEAK_API_KEY` held a key. Keys start with `pk_`; the free one comes from the [dashboard](https://peak.fo/?utm_source=github&utm_medium=readme&utm_campaign=packages&utm_content=selenium-turnstile).
 - **`PeakError: Peak request failed: ...`** The request never reached Peak. Check DNS, the firewall, and any `HTTPS_PROXY` variable in the environment, since `urllib` honours it.

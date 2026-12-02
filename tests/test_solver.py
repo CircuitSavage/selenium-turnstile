@@ -82,7 +82,8 @@ class SolveTurnstileTests(unittest.TestCase):
         # Peak was called exactly once with the correct body.
         self.assertEqual(post.call_count, 1)
         payload = post.call_args.args[0]
-        self.assertEqual(payload["task_type"], "turnstiletask")
+        # No proxy: the proxyless task, the only one Peak accepts without one.
+        self.assertEqual(payload["task_type"], "turnstiletaskproxyless")
         self.assertEqual(payload["sitekey"], SAMPLE_SITEKEY)
         self.assertEqual(payload["url"], SAMPLE_URL)
         self.assertNotIn("proxy", payload)  # omitted when not provided
@@ -168,6 +169,40 @@ class SolveTurnstileTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(PeakError):
                 solve_turnstile(driver)
+
+
+class TaskTypeSelectionTests(unittest.TestCase):
+    """Peak rejects ``turnstiletask`` without a proxy (HTTP 400)."""
+
+    def test_no_proxy_sends_proxyless_task(self):
+        from selenium_turnstile.peak import build_solve_payload
+
+        payload = build_solve_payload("0xKEY", "https://example.com/")
+        self.assertEqual(payload["task_type"], "turnstiletaskproxyless")
+        self.assertNotIn("proxy", payload)
+
+    def test_proxy_sends_proxied_task(self):
+        from selenium_turnstile.peak import build_solve_payload
+
+        payload = build_solve_payload(
+            "0xKEY", "https://example.com/", proxy="http://u:p@1.2.3.4:8080"
+        )
+        self.assertEqual(payload["task_type"], "turnstiletask")
+        self.assertEqual(payload["proxy"], "http://u:p@1.2.3.4:8080")
+
+    def test_explicit_proxied_task_without_proxy_falls_back(self):
+        from selenium_turnstile.peak import build_solve_payload
+
+        payload = build_solve_payload(
+            "0xKEY", "https://example.com/", task_type="turnstiletask"
+        )
+        self.assertEqual(payload["task_type"], "turnstiletaskproxyless")
+
+    def test_client_level_proxy_selects_proxied_task(self):
+        client = PeakClient("pk_test_key", proxy="http://u:p@1.2.3.4:8080")
+        with mock.patch.object(PeakClient, "_post", side_effect=_peak_success) as post:
+            client.solve("0xKEY", "https://example.com/")
+        self.assertEqual(post.call_args.args[0]["task_type"], "turnstiletask")
 
 
 if __name__ == "__main__":

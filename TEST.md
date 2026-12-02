@@ -13,7 +13,7 @@ is patched to return `{"success": true, "data": {"token": "XXXX.TEST"}}`.
 
 Assertions:
 - Sitekey is read from the DOM (`find_element` is called).
-- Peak is called exactly once with the correct body: `task_type=turnstiletask`,
+- Peak is called exactly once with the correct body: `task_type=turnstiletaskproxyless` (no proxy given),
   the sample `sitekey`, and `url` equal to `driver.current_url`; `proxy` is
   omitted when not supplied.
 - The token is injected via `execute_script`, passed as the script argument,

@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from .peak import DEFAULT_API_URL, TASK_TURNSTILE, PeakClient, PeakError
+from .peak import DEFAULT_API_URL, PeakClient, PeakError
 
 # CSS selectors that carry the Turnstile sitekey as a data attribute.
 _SITEKEY_SELECTORS = (
@@ -109,7 +109,7 @@ def solve_turnstile(
     proxy: Optional[str] = None,
     sitekey: Optional[str] = None,
     url: Optional[str] = None,
-    task_type: str = TASK_TURNSTILE,
+    task_type: Optional[str] = None,
     api_url: Optional[str] = None,
     timeout: float = 180.0,
     app_id: Optional[str] = None,
@@ -122,7 +122,8 @@ def solve_turnstile(
     ``api_key`` defaults to the ``PEAK_API_KEY`` environment variable.
     ``url`` defaults to ``driver.current_url``. ``proxy`` is forwarded to
     Peak so the token is minted from the same egress IP as the browser;
-    omit it and Peak solves without one.
+    omit it and Peak solves from its own IPs. ``task_type`` is picked from
+    that: the proxied Turnstile task with a proxy, the proxyless one without.
 
     Raises :class:`~selenium_turnstile.peak.PeakError` if no sitekey is
     found or Peak cannot solve the challenge.
