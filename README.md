@@ -10,7 +10,7 @@
 
 SeleniumBase's UC-mode click-solve (`uc_gui_click_captcha`) drives a physical click on the widget, which needs a real display and fails headless on datacenter IPs. undetected-chromedriver has no click-solve at all and gets stuck in the "Just a moment" loop, reloading the interstitial again and again.
 
-This helper skips the click. It reads the sitekey from the DOM, gets a token from Peak, and injects that token as the `cf-turnstile-response` value and calls the widget's success callback. You need a Peak API key and one function call.
+This helper skips the click. It reads the sitekey from the page, gets a token from Peak, and injects that token as the `cf-turnstile-response` value and calls the widget's success callback. You need a Peak API key and one function call.
 
 ## Powered by Peak
 
@@ -46,11 +46,40 @@ driver.find_element("css selector", "form").submit()
 
 Works unchanged with a plain Selenium driver, a SeleniumBase `Driver`, or an undetected-chromedriver `Chrome`. All three expose the `current_url` / `find_element` / `execute_script` interface the helper uses.
 
+## Widgets drawn with `turnstile.render()`
+
+Many sites build the widget from JavaScript. The page then has no `data-sitekey` and no `data-callback` attribute, the iframe sits in a closed shadow root, and the success callback is a closure only the site's script can reach. React and Next.js forms are the usual case.
+
+Version 0.2.3 reads the sitekey on these pages with no extra code. To run the site's callback too, call `watch_turnstile(driver)` once before `driver.get()`:
+
+```python
+import os, time
+from selenium import webdriver
+from selenium_turnstile import solve_turnstile, watch_turnstile
+
+os.environ["PEAK_API_KEY"] = "pk_your_api_key"
+
+driver = webdriver.Chrome()
+watch_turnstile(driver)                      # before the first get()
+driver.get("https://peak.fo/demo/cloudflare-turnstile")
+
+solve_turnstile(driver)                      # sitekey and callback come from the recorded render() call
+
+submit = [b for b in driver.find_elements("css selector", "button") if b.text.strip() == "Submit"][0]
+submit.click()
+time.sleep(3)
+print("Verified valid" in driver.find_element("css selector", "body").text)   # True
+```
+
+That snippet runs as written against Peak's public [Turnstile demo page](https://peak.fo/demo/cloudflare-turnstile), which renders its widget this way. Skip the watch there and the hidden field still gets the token, but the page's own token box stays empty and Submit answers "That is not a valid token".
+
+The watch adds a script that wraps `turnstile.render` and keeps each call's `sitekey` and `callback` on the page. Chrome, Edge, undetected-chromedriver and SeleniumBase register it through the DevTools command `Page.addScriptToEvaluateOnNewDocument`. Firefox registers it as a WebDriver BiDi preload script, so launch Firefox with `options.enable_bidi = True`.
+
 ## How it works
 
-1. **Read the sitekey.** `find_element` looks for the `data-sitekey` attribute on the `.cf-turnstile` widget; if the sitekey is only set through a JS `render()` call, an `execute_script` DOM scan finds it.
+1. **Read the sitekey.** `find_element` looks for the `data-sitekey` attribute on the `.cf-turnstile` widget. A widget drawn with `turnstile.render()` has no such attribute, so an `execute_script` lookup checks the calls `watch_turnstile` recorded and then the browser's resource timing list, where the widget iframe's URL carries the sitekey as a path segment. The helper keeps looking for up to `sitekey_wait` seconds (10 by default) so a late widget is not missed.
 2. **Solve via Peak.** `POST https://api.peak.fo/solve` with the sitekey and `url=driver.current_url`. With `proxy=` the helper sends `task_type: "turnstiletask"` and Peak mints the token from your browser's egress IP. With no proxy it sends `task_type: "turnstiletaskproxyless"` and Peak solves from its own IPs. Both cost the same.
-3. **Inject the token.** `execute_script` sets every `cf-turnstile-response` field, fires `input`/`change` events, and calls the widget's `data-callback` success handler so the form or navigation continues.
+3. **Inject the token.** `execute_script` sets every `cf-turnstile-response` field, fires `input`/`change` events, and calls the widget's `data-callback` success handler, plus any callback `watch_turnstile` recorded from a `render()` call, so the form or navigation continues.
 
 ## API
 
@@ -59,7 +88,8 @@ solve_turnstile(
     driver,               # any Selenium-like WebDriver
     api_key=None,         # defaults to env PEAK_API_KEY
     proxy=None,           # optional http://user:pass@ip:port, forwarded to Peak
-    sitekey=None,         # override auto-detection (e.g. widget in a frame)
+    sitekey=None,         # override auto-detection
+    sitekey_wait=10.0,    # seconds to wait for a widget that loads late
     url=None,             # defaults to driver.current_url
     task_type=None,       # picked for you: proxied task with proxy=, proxyless without
     timeout=180.0,
@@ -67,7 +97,11 @@ solve_turnstile(
 ) -> str                  # the injected token
 ```
 
-Helpers `read_sitekey(driver)` and `inject_token(driver, token)` are exposed for finer control.
+```python
+watch_turnstile(driver)   # call once before driver.get(); records turnstile.render() calls
+```
+
+Helpers `read_sitekey(driver, wait=0)`, `inject_token(driver, token)` and `sitekey_from_src(url)` are exposed for finer control. `inject_token` returns `True` if a success callback ran.
 
 The API key is read from the `PEAK_API_KEY` environment variable by default; you can also pass `api_key=`. Never hardcode a real key.
 
@@ -86,11 +120,12 @@ Create an app id at [peak.fo/dashboard/developer](https://peak.fo/dashboard/deve
 Every failure raises `PeakError`. The message tells you which step broke.
 
 - **`PeakError: Missing required fields: sitekey, url, proxy`.** You are on 0.2.1 or older and called `solve_turnstile` with no `proxy=`. Those versions sent the proxied task every time, and Peak's API refuses that task when the proxy is absent. Run `pip install -U selenium-turnstile`: 0.2.2 sends the proxyless task when you pass no proxy.
-- **`PeakError: No Turnstile sitekey found on the page.`** `read_sitekey` looks once and does not wait. If the widget renders after load, wait for it first: `WebDriverWait(driver, 15).until(lambda d: d.find_elements("css selector", "[data-sitekey]"))`. A widget built by `turnstile.render()` inside a script bundle may leave no `data-sitekey` in the DOM. Copy the key from the network tab and pass `sitekey=`. [How to find a Cloudflare Turnstile sitekey](https://blog.peak.fo/how-to-find-a-cloudflare-turnstile-sitekey/) shows where sites hide it.
+- **`PeakError: No Turnstile sitekey found on the page.`** On 0.2.2 and older this error came up on every page that draws the widget with `turnstile.render()`: those versions looked for a `data-sitekey` attribute or a `sitekey:` literal in the markup, and a bundled script leaves neither. They also looked once, with no wait. Upgrade with `pip install -U selenium-turnstile`. On 0.2.3 the error means no widget loaded within `sitekey_wait` seconds. Raise that value for a slow page, or pass `sitekey=` yourself. [How to find a Cloudflare Turnstile sitekey](https://blog.peak.fo/how-to-find-a-cloudflare-turnstile-sitekey/) shows where sites hide it.
 - **`PeakError: No Peak API key.`** Neither `api_key=` nor `PEAK_API_KEY` held a key. Keys start with `pk_`; the free one comes from the [dashboard](https://peak.fo/?utm_source=github&utm_medium=readme&utm_campaign=packages&utm_content=selenium-turnstile).
 - **`PeakError: Peak request failed: ...`** The request never reached Peak. Check DNS, the firewall, and any `HTTPS_PROXY` variable in the environment, since `urllib` honours it.
 - **`PeakError` with Peak's own reason, or `Peak solve failed`.** Peak answered with `success: false`. Common causes: an empty balance, a sitekey that does not belong to the URL, or a `proxy=` Peak could not connect through. Peak does not bill a failed solve. The [Cloudflare Turnstile error codes](https://blog.peak.fo/cloudflare-turnstile-error-codes/) post covers the widget-side codes (110200, 300030, 600010 and the rest).
-- **The token comes back and the submit button stays disabled.** The injector fills every `cf-turnstile-response` field and calls the function named in the widget's `data-callback` attribute. A site that passes a closure to `turnstile.render({callback: ...})` keeps that function out of reach. Submit the form yourself with `driver.execute_script("document.querySelector('form').submit()")`, or call the site's own handler with the token. [cf-turnstile-response is empty](https://blog.peak.fo/cf-turnstile-response-empty/) and [the cf-turnstile-response token explained](https://blog.peak.fo/the-cf-turnstile-response-token-explained/) cover the field.
+- **The token is in the field and the page ignores it.** The site passed a closure to `turnstile.render({callback: ...})`, so there is no `data-callback` name to call and the page's own state never learns about the token. Call `watch_turnstile(driver)` before `driver.get()` and the helper runs that closure with the token (see [Widgets drawn with `turnstile.render()`](#widgets-drawn-with-turnstilerender)). [cf-turnstile-response is empty](https://blog.peak.fo/cf-turnstile-response-empty/) and [the cf-turnstile-response token explained](https://blog.peak.fo/the-cf-turnstile-response-token-explained/) cover the field.
+- **`PeakError: watch_turnstile could not register its script.`** The driver offered no way to add a script before page load. Chromium drivers work as launched. Firefox needs `options.enable_bidi = True` on its `FirefoxOptions`.
 - **The submit returns 403 or the form page again.** The site refused the token. A token is single-use and expires 300 seconds after Cloudflare issues it, so submit right away. Pass `proxy=` with the browser's own egress so Peak mints the token from the address that submits it. [Cloudflare Turnstile 403](https://blog.peak.fo/cloudflare-turnstile-403-scraper-fix/) covers the refusal.
 - **`driver.get()` lands on "Just a moment..." and never leaves.** That page is the managed 5-second challenge, a separate check from the Turnstile widget. It wants a `cf_clearance` cookie, and this helper injects widget tokens. [Turnstile token vs cookie](https://blog.peak.fo/cloudflare-turnstile-token-vs-cookie/) explains the difference, and [the Cloudflare 5-second challenge explained](https://blog.peak.fo/the-cloudflare-5-second-challenge-explained/) covers the interstitial.
 

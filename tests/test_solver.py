@@ -155,7 +155,7 @@ class SolveTurnstileTests(unittest.TestCase):
         driver = FakeDriver(sitekey=None)
         driver.execute_script = lambda script, *args: None
         with self.assertRaises(PeakError):
-            solve_turnstile(driver, api_key="pk_test_key")
+            solve_turnstile(driver, api_key="pk_test_key", sitekey_wait=0)
 
     def test_peak_failure_raises(self):
         driver = FakeDriver()
@@ -203,6 +203,187 @@ class TaskTypeSelectionTests(unittest.TestCase):
         with mock.patch.object(PeakClient, "_post", side_effect=_peak_success) as post:
             client.solve("0xKEY", "https://example.com/")
         self.assertEqual(post.call_args.args[0]["task_type"], "turnstiletask")
+
+
+FRAME_SRC = (
+    "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/"
+    "turnstile/f/av0/rch/u19bg/" + SAMPLE_SITEKEY + "/auto/fbE/new/normal"
+)
+
+
+class ScriptedDriver:
+    """Driver whose sitekey lookup returns a scripted series of values."""
+
+    current_url = SAMPLE_URL
+
+    def __init__(self, lookups):
+        self._lookups = list(lookups)
+        self.inject_calls = []
+        self.lookup_count = 0
+
+    def find_element(self, by, value):
+        raise RuntimeError("no such element")
+
+    def execute_script(self, script, *args):
+        if args:
+            self.inject_calls.append((script, args))
+            return True
+        self.lookup_count += 1
+        if len(self._lookups) > 1:
+            return self._lookups.pop(0)
+        return self._lookups[0]
+
+
+class SitekeyFromSrcTests(unittest.TestCase):
+    def test_path_form(self):
+        from selenium_turnstile import sitekey_from_src
+
+        self.assertEqual(sitekey_from_src(FRAME_SRC), SAMPLE_SITEKEY)
+
+    def test_path_form_at_end_of_url(self):
+        from selenium_turnstile import sitekey_from_src
+
+        src = "https://challenges.cloudflare.com/x/rch/abcde/" + SAMPLE_SITEKEY
+        self.assertEqual(sitekey_from_src(src), SAMPLE_SITEKEY)
+
+    def test_query_form(self):
+        from selenium_turnstile import sitekey_from_src
+
+        src = "https://challenges.cloudflare.com/turnstile/if?sitekey=0x4AAA%5Fbb&x=1"
+        self.assertEqual(sitekey_from_src(src), "0x4AAA_bb")
+
+    def test_other_hosts_and_empty_values(self):
+        from selenium_turnstile import sitekey_from_src
+
+        self.assertIsNone(sitekey_from_src(None))
+        self.assertIsNone(sitekey_from_src(""))
+        self.assertIsNone(sitekey_from_src("https://example.com/" + SAMPLE_SITEKEY))
+        self.assertIsNone(
+            sitekey_from_src("https://challenges.cloudflare.com/turnstile/v0/api.js")
+        )
+
+
+class ExplicitRenderTests(unittest.TestCase):
+    """Widgets drawn with turnstile.render() carry no data-sitekey."""
+
+    def test_frame_url_from_lookup_is_parsed(self):
+        from selenium_turnstile import read_sitekey
+
+        self.assertEqual(read_sitekey(ScriptedDriver([FRAME_SRC])), SAMPLE_SITEKEY)
+
+    def test_solve_sends_parsed_sitekey(self):
+        driver = ScriptedDriver([FRAME_SRC])
+        with mock.patch.object(PeakClient, "_post", side_effect=_peak_success) as post:
+            solve_turnstile(driver, api_key="pk_test_key")
+        self.assertEqual(post.call_args.args[0]["sitekey"], SAMPLE_SITEKEY)
+        self.assertEqual(len(driver.inject_calls), 1)
+
+    def test_lookup_script_covers_every_source(self):
+        from selenium_turnstile.solver import _READ_SITEKEY_JS
+
+        self.assertIn("__stWidgets", _READ_SITEKEY_JS)
+        self.assertIn("getEntriesByType('resource')", _READ_SITEKEY_JS)
+        self.assertIn("initiatorType === 'iframe'", _READ_SITEKEY_JS)
+
+    def test_waits_for_a_late_widget(self):
+        from selenium_turnstile import read_sitekey
+
+        driver = ScriptedDriver([None, None, FRAME_SRC])
+        with mock.patch("selenium_turnstile.solver.time.sleep") as sleep:
+            self.assertEqual(read_sitekey(driver, wait=5), SAMPLE_SITEKEY)
+        self.assertEqual(driver.lookup_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_single_check_by_default(self):
+        from selenium_turnstile import read_sitekey
+
+        driver = ScriptedDriver([None, FRAME_SRC])
+        self.assertIsNone(read_sitekey(driver))
+        self.assertEqual(driver.lookup_count, 1)
+
+    def test_lookup_error_is_not_fatal(self):
+        from selenium_turnstile import read_sitekey
+
+        driver = ScriptedDriver([None])
+
+        def boom(script, *args):
+            raise RuntimeError("javascript error")
+
+        driver.execute_script = boom
+        self.assertIsNone(read_sitekey(driver))
+
+    def test_inject_script_runs_recorded_callbacks(self):
+        from selenium_turnstile.solver import _INJECT_TOKEN_JS
+
+        self.assertIn("__stWidgets", _INJECT_TOKEN_JS)
+        self.assertIn("w.callback(token)", _INJECT_TOKEN_JS)
+
+    def test_inject_token_reports_callback(self):
+        from selenium_turnstile import inject_token
+
+        class D:
+            def __init__(self, result):
+                self.result = result
+
+            def execute_script(self, script, *args):
+                return self.result
+
+        self.assertTrue(inject_token(D(True), TEST_TOKEN))
+        self.assertFalse(inject_token(D(False), TEST_TOKEN))
+        self.assertFalse(inject_token(D(None), TEST_TOKEN))
+
+
+class WatchTurnstileTests(unittest.TestCase):
+    def test_chromium_registers_through_cdp(self):
+        from selenium_turnstile import watch_turnstile
+        from selenium_turnstile.solver import _WATCH_RENDER_JS
+
+        calls = []
+
+        class Chromium:
+            def execute_cdp_cmd(self, cmd, params):
+                calls.append((cmd, params))
+                return {"identifier": "1"}
+
+        watch_turnstile(Chromium())
+        self.assertEqual(
+            calls,
+            [("Page.addScriptToEvaluateOnNewDocument", {"source": _WATCH_RENDER_JS})],
+        )
+
+    def test_firefox_registers_a_bidi_preload_script(self):
+        from selenium_turnstile import watch_turnstile
+        from selenium_turnstile.solver import _WATCH_RENDER_JS
+
+        pinned = []
+
+        class Script:
+            def pin(self, source):
+                pinned.append(source)
+                return "id"
+
+        class Firefox:
+            script = Script()
+
+            def execute_cdp_cmd(self, cmd, params):
+                raise RuntimeError("CDP support for Firefox has been removed.")
+
+        watch_turnstile(Firefox())
+        self.assertEqual(pinned, ["() => {" + _WATCH_RENDER_JS + "}"])
+
+    def test_driver_with_no_route_raises_peak_error(self):
+        from selenium_turnstile import watch_turnstile
+
+        with self.assertRaises(PeakError):
+            watch_turnstile(object())
+
+    def test_script_never_defines_window_turnstile(self):
+        # api.js will not load when "turnstile" is already in window.
+        from selenium_turnstile.solver import _WATCH_RENDER_JS
+
+        self.assertNotIn("defineProperty", _WATCH_RENDER_JS)
+        self.assertNotIn("window.turnstile =", _WATCH_RENDER_JS)
+        self.assertIn("window.top !== window", _WATCH_RENDER_JS)
 
 
 if __name__ == "__main__":

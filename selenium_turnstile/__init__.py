@@ -16,13 +16,21 @@ from .peak import (
     PeakError,
     build_solve_payload,
 )
-from .solver import inject_token, read_sitekey, solve_turnstile
+from .solver import (
+    inject_token,
+    read_sitekey,
+    sitekey_from_src,
+    solve_turnstile,
+    watch_turnstile,
+)
 
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 
 __all__ = [
     "solve_turnstile",
+    "watch_turnstile",
     "read_sitekey",
+    "sitekey_from_src",
     "inject_token",
     "PeakClient",
     "PeakError",
