@@ -386,5 +386,59 @@ class WatchTurnstileTests(unittest.TestCase):
         self.assertIn("window.top !== window", _WATCH_RENDER_JS)
 
 
+class DisconnectedDriverTests(unittest.TestCase):
+    """SeleniumBase UC Mode and CDP Mode detach chromedriver from Chrome."""
+
+    def _driver(self, connected, as_method=True):
+        driver = FakeDriver()
+        if as_method:
+            driver.is_connected = lambda: connected
+        else:
+            driver._is_connected = connected
+        return driver
+
+    def test_solve_raises_before_any_driver_or_peak_call(self):
+        driver = self._driver(False)
+        with mock.patch.object(PeakClient, "_post", side_effect=_peak_success) as post:
+            with self.assertRaises(PeakError) as ctx:
+                solve_turnstile(driver, api_key="pk_test")
+        self.assertIn("disconnected", str(ctx.exception))
+        self.assertIn("connect()", str(ctx.exception))
+        post.assert_not_called()
+        self.assertEqual(driver.find_element_calls, [])
+        self.assertEqual(driver.execute_script_calls, [])
+
+    def test_helpers_raise_too(self):
+        from selenium_turnstile import inject_token, read_sitekey, watch_turnstile
+
+        for call in (
+            lambda d: read_sitekey(d),
+            lambda d: inject_token(d, TEST_TOKEN),
+            lambda d: watch_turnstile(d),
+        ):
+            with self.assertRaises(PeakError):
+                call(self._driver(False))
+
+    def test_private_flag_is_read_when_there_is_no_method(self):
+        with self.assertRaises(PeakError):
+            solve_turnstile(self._driver(False, as_method=False), api_key="pk_test")
+
+    def test_connected_driver_solves(self):
+        for as_method in (True, False):
+            driver = self._driver(True, as_method=as_method)
+            with mock.patch.object(PeakClient, "_post", side_effect=_peak_success):
+                self.assertEqual(solve_turnstile(driver, api_key="pk_test"), TEST_TOKEN)
+
+    def test_probe_that_raises_is_ignored(self):
+        driver = FakeDriver()
+
+        def boom():
+            raise RuntimeError("no probe")
+
+        driver.is_connected = boom
+        with mock.patch.object(PeakClient, "_post", side_effect=_peak_success):
+            self.assertEqual(solve_turnstile(driver, api_key="pk_test"), TEST_TOKEN)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

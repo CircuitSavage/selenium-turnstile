@@ -182,6 +182,27 @@ def _read_sitekey_once(driver) -> Optional[str]:
     return _clean_sitekey(found)
 
 
+def _require_connected(driver) -> None:
+    """Raise a clear error when a SeleniumBase driver is detached from Chrome.
+
+    SeleniumBase's UC Mode and CDP Mode stop chromedriver to stay hidden
+    (``sb.open()`` in UC Mode, ``uc_open_with_disconnect()``,
+    ``activate_cdp_mode()``). Every WebDriver call then fails with a
+    connection error from urllib3 that names neither cause nor fix.
+    """
+    probe = getattr(driver, "is_connected", None)
+    try:
+        connected = probe() if callable(probe) else getattr(driver, "_is_connected", True)
+    except Exception:
+        return
+    if connected is False:
+        raise PeakError(
+            "The driver is disconnected from Chrome (SeleniumBase UC Mode or "
+            "CDP Mode does that). Call sb.connect() or driver.connect() "
+            "first, then run this again."
+        )
+
+
 def read_sitekey(driver, wait: float = 0.0) -> Optional[str]:
     """Return the Turnstile sitekey on the current page, or None.
 
@@ -190,6 +211,7 @@ def read_sitekey(driver, wait: float = 0.0) -> Optional[str]:
     with ``turnstile.render()``. ``wait`` is how many seconds to keep
     looking for a widget that loads late; the default checks once.
     """
+    _require_connected(driver)
     deadline = time.monotonic() + max(wait or 0.0, 0.0)
     while True:
         sitekey = _read_sitekey_once(driver)
@@ -216,6 +238,7 @@ def watch_turnstile(driver) -> None:
     Raises :class:`~selenium_turnstile.peak.PeakError` when the driver
     offers neither route.
     """
+    _require_connected(driver)
     run_cdp = getattr(driver, "execute_cdp_cmd", None)
     if callable(run_cdp):
         try:
@@ -247,6 +270,7 @@ def inject_token(driver, token: str) -> bool:
     Returns True when a success callback ran, False when only the
     ``cf-turnstile-response`` fields were filled.
     """
+    _require_connected(driver)
     return bool(driver.execute_script(_INJECT_TOKEN_JS, token))
 
 
@@ -278,6 +302,7 @@ def solve_turnstile(
     found or Peak cannot solve the challenge.
     """
     api_key = api_key or os.environ.get("PEAK_API_KEY")
+    _require_connected(driver)
 
     if sitekey is None:
         sitekey = read_sitekey(driver, wait=sitekey_wait)
