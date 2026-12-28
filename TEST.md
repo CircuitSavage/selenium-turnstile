@@ -24,6 +24,9 @@ Assertions:
   `find_element` finds nothing.
 - Missing sitekey, a Peak `success:false` response, and a missing API key each
   raise `PeakError`.
+- `tests/test_errors.py`: a `proxy_error` reply raises `PeakProxyError`, with the proxy's
+  host in the message and its login left out; `error_code`, `status_code` and `task_id`
+  are copied from the reply. The canned bodies are copies of live API replies.
 
 ## Run
 

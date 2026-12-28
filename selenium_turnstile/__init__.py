@@ -14,6 +14,7 @@ from .peak import (
     TASK_TURNSTILE,
     PeakClient,
     PeakError,
+    PeakProxyError,
     build_solve_payload,
 )
 from .solver import (
@@ -24,7 +25,7 @@ from .solver import (
     watch_turnstile,
 )
 
-__version__ = "0.2.4"
+__version__ = "0.2.5"
 
 __all__ = [
     "solve_turnstile",
@@ -34,6 +35,7 @@ __all__ = [
     "inject_token",
     "PeakClient",
     "PeakError",
+    "PeakProxyError",
     "build_solve_payload",
     "DEFAULT_API_URL",
     "TASK_TURNSTILE",

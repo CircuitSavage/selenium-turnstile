@@ -147,13 +147,30 @@ Create an app id at [peak.fo/dashboard/developer](https://peak.fo/dashboard/deve
 
 ## Troubleshooting
 
-Every failure raises `PeakError`. The message tells you which step broke.
+Every failure raises `PeakError`. The message tells you which step broke. From 0.2.5 the error also carries three fields copied from Peak's reply: `error_code` (such as `timeout`, `proxy_error` or `missing_fields`), `status_code` (the HTTP status) and `task_id`. A field is `None` if Peak sent no value for it, and on errors raised before any request went out, such as a missing sitekey.
+
+`PeakProxyError` is a subclass raised for `proxy_error`. Its `proxy_sent` field is `True` if the call passed a `proxy`.
+
+```python
+from selenium_turnstile import PeakError, PeakProxyError, solve_turnstile
+
+try:
+    solve_turnstile(driver, proxy=proxy)
+except PeakProxyError as exc:
+    if not exc.proxy_sent:
+        raise                      # Peak's own proxy failed, yours is not the cause
+    proxy = next_proxy()           # your code: pick another proxy, then call again
+except PeakError as exc:
+    print(exc.error_code, exc.status_code, exc.task_id)
+    raise
+```
 
 - **`PeakError: Missing required fields: sitekey, url, proxy`.** You are on 0.2.1 or older and called `solve_turnstile` with no `proxy=`. Those versions sent the proxied task every time, and Peak's API refuses that task when the proxy is absent. Run `pip install -U selenium-turnstile`: 0.2.2 sends the proxyless task when you pass no proxy.
 - **`PeakError: No Turnstile sitekey found on the page.`** On 0.2.2 and older this error came up on every page that draws the widget with `turnstile.render()`: those versions looked for a `data-sitekey` attribute or a `sitekey:` literal in the markup, and a bundled script leaves neither. They also looked once, with no wait. Upgrade with `pip install -U selenium-turnstile`. On 0.2.3 the error means no widget loaded within `sitekey_wait` seconds. Raise that value for a slow page, or pass `sitekey=` yourself. [How to find a Cloudflare Turnstile sitekey](https://blog.peak.fo/how-to-find-a-cloudflare-turnstile-sitekey/) shows where sites hide it.
 - **`PeakError: No Peak API key.`** Neither `api_key=` nor `PEAK_API_KEY` held a key. Keys start with `pk_`; the free one comes from the [dashboard](https://peak.fo/?utm_source=github&utm_medium=readme&utm_campaign=packages&utm_content=selenium-turnstile).
 - **`PeakError: Peak request failed: ...`** The request never reached Peak. Check DNS, the firewall, and any `HTTPS_PROXY` variable in the environment, since `urllib` honours it.
-- **`PeakError` with Peak's own reason, or `Peak solve failed`.** Peak answered with `success: false`. Common causes: an empty balance, a sitekey that does not belong to the URL, or a `proxy=` Peak could not connect through. Peak does not bill a failed solve. The [Cloudflare Turnstile error codes](https://blog.peak.fo/cloudflare-turnstile-error-codes/) post covers the widget-side codes (110200, 300030, 600010 and the rest).
+- **`PeakProxyError: Proxy connection failed - verify proxy format (http://user:pass@ip:port) and availability`.** Peak could not open a connection through a proxy, and the rest of the message says which one. If you passed `proxy=`, the message names its host and port: test that proxy with `curl -x` from your own machine and retry with one that answers. In our tests in December 2026 a proxy host name that did not resolve got this reply in 0.1 seconds, and an address that dropped every packet got it after 4 to 22 seconds on some calls and a `timeout` after about 50 seconds on others. If you passed no proxy, the proxy that failed belongs to Peak and no change on your side fixes it: check the [status channel](https://t.me/peakfostatus) and retry later. On 0.2.4 and older the same reply surfaces as a plain `PeakError` with the first sentence only. The `proxy_error` reply cost nothing in our billing check on 2026-12-24.
+- **`PeakError` with Peak's own reason, or `Peak solve failed`.** Peak answered with `success: false`. Common causes: an empty balance, or a sitekey that does not belong to the URL. Read `error_code` on the exception to tell them apart in code. Peak does not bill a failed solve. The [Cloudflare Turnstile error codes](https://blog.peak.fo/cloudflare-turnstile-error-codes/) post covers the widget-side codes (110200, 300030, 600010 and the rest).
 - **The token is in the field and the page ignores it.** The site passed a closure to `turnstile.render({callback: ...})`, so there is no `data-callback` name to call and the page's own state never learns about the token. Call `watch_turnstile(driver)` before `driver.get()` and the helper runs that closure with the token (see [Widgets drawn with `turnstile.render()`](#widgets-drawn-with-turnstilerender)). [cf-turnstile-response is empty](https://blog.peak.fo/cf-turnstile-response-empty/) and [the cf-turnstile-response token explained](https://blog.peak.fo/the-cf-turnstile-response-token-explained/) cover the field.
 - **`PeakError: The driver is disconnected from Chrome`**, or on 0.2.3 and older a urllib3 `MaxRetryError` with "connection refused" on `localhost`. SeleniumBase's UC Mode or CDP Mode detached chromedriver. Call `sb.connect()` (or `driver.connect()`) and run the helper again. The [SeleniumBase section](#undetected-chromedriver-and-seleniumbase) has the full order of calls.
 - **`PeakError: watch_turnstile could not register its script.`** The driver offered no way to add a script before page load. Chromium drivers work as launched. Firefox needs `options.enable_bidi = True` on its `FirefoxOptions`.
